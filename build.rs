@@ -48,7 +48,7 @@ fn main() {
     let rc_path = out_dir.join("paste2typing.rc");
     let res_path = out_dir.join("paste2typing.res");
 
-    let rc_content = format!(
+    let rc_content_body = format!(
         r#"
 1 ICON "{icon_escaped}"
 
@@ -82,12 +82,13 @@ END
 "#
     );
 
-    // rc.exe / windres 均按 UTF-16LE 解析 .rc 资源脚本
-    let mut rc_bytes = vec![0xFF, 0xFE];
-    for unit in rc_content.encode_utf16() {
-        rc_bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    if let Err(e) = fs::write(&rc_path, rc_bytes) {
+    // 资源脚本以 UTF-8 保存，并通过 code_page(65001) 让 rc.exe / windres 正确转换中文
+    let rc_content = format!(
+        r#"#pragma code_page(65001)
+{}"#,
+        rc_content_body
+    );
+    if let Err(e) = fs::write(&rc_path, rc_content) {
         println!("cargo:warning=Failed to write rc file: {}", e);
         return;
     }
