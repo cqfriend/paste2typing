@@ -4,4 +4,5 @@ dist/
 *.pdb
 *.log
 .DS_Store
-.app
+*.app
+模拟输入助手.app
