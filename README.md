@@ -50,13 +50,13 @@
 
 ### Windows
 
-1. 下载 Release 中的 `模拟输入助手-windows-x64.zip`，解压得到 `paste2typing.exe`。
+1. 下载 Release 中的 `paste2typing-windows-x64.zip`，解压得到 `paste2typing.exe`。
 2. 双击运行（GUI 程序，无控制台窗口）。
 3. 如需全局快捷键被其他软件占用，可在「偏好设置」中重新录制组合键。
 
 ### macOS
 
-1. 下载 Release 中的 `模拟输入助手-macos-arm64.zip`，解压得到 `模拟输入助手.app`，拖入「应用程序」。
+1. 下载 Release 中的 `paste2typing-macos-arm64.zip`，解压得到 `模拟输入助手.app`，拖入「应用程序」。
 2. 首次启动会弹出系统的权限引导，按提示在「系统设置 → 隐私与安全性」中授权。
 3. 若提示「已损坏，无法打开」，执行：
    ```bash

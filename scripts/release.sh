@@ -21,13 +21,14 @@ mkdir -p dist
 echo "==> 构建 macOS (arm64)"
 cargo build --release --target aarch64-apple-darwin
 ./scripts/package_macos_app.sh
-rm -f "dist/模拟输入助手-macos-arm64.zip"
-(cd dist && zip -qr "模拟输入助手-macos-arm64.zip" "模拟输入助手.app")
+# 附件名使用 ASCII：gh CLI 上传时中文文件名会被截断
+rm -f dist/paste2typing-macos-arm64.zip
+(cd dist && zip -qr "paste2typing-macos-arm64.zip" "模拟输入助手.app")
 
 echo "==> 构建 Windows (x64)"
 ./scripts/build_windows.sh
-rm -f "dist/模拟输入助手-windows-x64.zip"
-zip -j -q "dist/模拟输入助手-windows-x64.zip" target/x86_64-pc-windows-gnu/release/paste2typing.exe
+rm -f dist/paste2typing-windows-x64.zip
+zip -j -q "dist/paste2typing-windows-x64.zip" target/x86_64-pc-windows-gnu/release/paste2typing.exe
 
 ls -l dist/*.zip
 
