@@ -6,7 +6,7 @@ APP_DIR="$(cd "$(dirname "$0")/.." && pwd)/模拟输入助手.app"
 IDENTITY="P2T Local Code Signing"
 
 if ! security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
-  echo "未找到签名身份 $IDENTITY，请从登录钥匙串恢复固定证书（不要重新生成，否则权限会再次失效）" >&2
+  echo "未找到签名身份 ${IDENTITY}，请从登录钥匙串恢复固定证书（不要重新生成，否则权限会再次失效）" >&2
   exit 1
 fi
 

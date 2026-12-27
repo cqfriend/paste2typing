@@ -970,7 +970,8 @@ mod tests {
     #[test]
     fn platform_services_start_and_drop_cleanly() {
         let guard = SingleInstanceGuard::acquire();
-        assert!(guard.is_primary);
+        // 应用正在运行时 is_primary 会是 false，这里只校验加锁/释放流程不崩溃
+        let _ = guard.is_primary;
         let fg = ForegroundTracker::start();
         let _ = fg.last_window();
         let hotkeys = HotkeyService::start(
