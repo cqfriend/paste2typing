@@ -68,11 +68,14 @@ jobs:
   publish:
     name: Publish to GitHub Release
     needs: [build-macos, build-windows]
+    # 即使某个平台构建失败，也把已有的产物发布出去
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          continue-on-error: true
 
       - name: Create release
         env:
@@ -80,8 +83,13 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           mkdir -p release
-          cp artifacts/macos-arm64/*.zip release/ || true
-          cp artifacts/windows-x64/*.zip release/ || true
+          cp artifacts/macos-arm64/*.zip release/ 2>/dev/null || echo "缺少 macOS 产物"
+          cp artifacts/windows-x64/*.zip release/ 2>/dev/null || echo "缺少 Windows 产物"
+
+          if [ -z "$(ls -A release 2>/dev/null)" ]; then
+            echo "没有任何可用产物，跳过发布" >&2
+            exit 1
+          fi
           ls -l release
 
           if gh release view "$TAG" >/dev/null 2>&1; then
