@@ -1,8 +1,0 @@
-target/
-dist/
-*.exe
-*.pdb
-*.log
-.DS_Store
-*.app
-模拟输入助手.app
