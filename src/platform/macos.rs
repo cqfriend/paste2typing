@@ -1,6 +1,7 @@
 //! macOS 平台适配层，功能与 Windows 实现对齐。
 //!
-//! - 键盘输入通过 CoreGraphics (`CGEventCreateKeyboardEvent` + `CGEventKeyboardSetUnicodeString`) 实现；
+//! - 键盘输入对可打印 ASCII 字符优先使用真实物理虚拟键码（含 Shift 的 `kCGEventFlagsChanged` 事件），
+//!   兼容 ESXi / VMRC / VNC 等远程控制台，非 ASCII 字符回退到 `CGEventKeyboardSetUnicodeString`；
 //! - 全局热键通过 HID 级 `CGEventTap` 监听，支持运行时动态重绑与录制时临时注销；
 //! - 前台窗口追踪通过轮询 `NSWorkspace.frontmostApplication` 记录最近一个非本进程应用，
 //!   并通过 `NSRunningApplication.activateWithOptions:` 归还焦点；
@@ -53,12 +54,15 @@ const K_CG_HID_EVENT_TAP: u32 = 0;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_EVENT_KEY_DOWN: CGEventType = 10;
+const K_CG_EVENT_FLAGS_CHANGED: CGEventType = 12;
+const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
 const K_CG_EVENT_MASK_KEY_DOWN: CGEventMask = 1 << K_CG_EVENT_KEY_DOWN;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: CGEventType = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: CGEventType = 0xFFFF_FFFF;
 const K_CG_KEYBOARD_EVENT_KEYCODE: CGEventField = 9;
 
 // CGEventTypes.h / IOLLEvent.h 中的修饰键掩码
+const K_NX_DEVICE_LSHIFT_KEY_MASK: CGEventFlags = 0x0000_0002;
 const K_CG_EVENT_FLAG_MASK_SHIFT: CGEventFlags = 0x0002_0000;
 const K_CG_EVENT_FLAG_MASK_CONTROL: CGEventFlags = 0x0004_0000;
 const K_CG_EVENT_FLAG_MASK_ALTERNATE: CGEventFlags = 0x0008_0000;
@@ -66,6 +70,7 @@ const K_CG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x0010_0000;
 
 const KEY_RETURN: CGKeyCode = 0x24;
 const KEY_TAB: CGKeyCode = 0x30;
+const KEY_SHIFT: CGKeyCode = 0x38;
 
 const NS_APPLICATION_ACTIVATE_ALL_WINDOWS: u64 = 1 << 0;
 const NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS: u64 = 1 << 1;
@@ -87,11 +92,14 @@ extern "C" {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
     fn CGEventCreateKeyboardEvent(
         source: CGEventSourceRef,
         virtual_key: CGKeyCode,
         key_down: bool,
     ) -> CGEventRef;
+    fn CGEventSetType(event: CGEventRef, event_type: CGEventType);
+    fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
     fn CGEventKeyboardSetUnicodeString(
         event: CGEventRef,
         string_length: usize,
@@ -323,41 +331,197 @@ pub fn send_tab() {
     send_cg_key(KEY_TAB);
 }
 
-/// 模拟单个 Unicode 字符
+/// 将标准 US ANSI 可打印 ASCII 字符映射为 (CGKeyCode, 是否需要 Shift)
+fn ascii_to_cg_keycode(ch: char) -> Option<(CGKeyCode, bool)> {
+    let pair = match ch {
+        ' ' => (0x31, false),
+        'a' => (0x00, false),
+        'A' => (0x00, true),
+        'b' => (0x0B, false),
+        'B' => (0x0B, true),
+        'c' => (0x08, false),
+        'C' => (0x08, true),
+        'd' => (0x02, false),
+        'D' => (0x02, true),
+        'e' => (0x0E, false),
+        'E' => (0x0E, true),
+        'f' => (0x03, false),
+        'F' => (0x03, true),
+        'g' => (0x05, false),
+        'G' => (0x05, true),
+        'h' => (0x04, false),
+        'H' => (0x04, true),
+        'i' => (0x22, false),
+        'I' => (0x22, true),
+        'j' => (0x26, false),
+        'J' => (0x26, true),
+        'k' => (0x28, false),
+        'K' => (0x28, true),
+        'l' => (0x25, false),
+        'L' => (0x25, true),
+        'm' => (0x2E, false),
+        'M' => (0x2E, true),
+        'n' => (0x2D, false),
+        'N' => (0x2D, true),
+        'o' => (0x1F, false),
+        'O' => (0x1F, true),
+        'p' => (0x23, false),
+        'P' => (0x23, true),
+        'q' => (0x0C, false),
+        'Q' => (0x0C, true),
+        'r' => (0x0F, false),
+        'R' => (0x0F, true),
+        's' => (0x01, false),
+        'S' => (0x01, true),
+        't' => (0x11, false),
+        'T' => (0x11, true),
+        'u' => (0x20, false),
+        'U' => (0x20, true),
+        'v' => (0x09, false),
+        'V' => (0x09, true),
+        'w' => (0x0D, false),
+        'W' => (0x0D, true),
+        'x' => (0x07, false),
+        'X' => (0x07, true),
+        'y' => (0x10, false),
+        'Y' => (0x10, true),
+        'z' => (0x06, false),
+        'Z' => (0x06, true),
+        '0' => (0x1D, false),
+        ')' => (0x1D, true),
+        '1' => (0x12, false),
+        '!' => (0x12, true),
+        '2' => (0x13, false),
+        '@' => (0x13, true),
+        '3' => (0x14, false),
+        '#' => (0x14, true),
+        '4' => (0x15, false),
+        '$' => (0x15, true),
+        '5' => (0x17, false),
+        '%' => (0x17, true),
+        '6' => (0x16, false),
+        '^' => (0x16, true),
+        '7' => (0x1A, false),
+        '&' => (0x1A, true),
+        '8' => (0x1C, false),
+        '*' => (0x1C, true),
+        '9' => (0x19, false),
+        '(' => (0x19, true),
+        '-' => (0x1B, false),
+        '_' => (0x1B, true),
+        '=' => (0x18, false),
+        '+' => (0x18, true),
+        '[' => (0x21, false),
+        '{' => (0x21, true),
+        ']' => (0x1E, false),
+        '}' => (0x1E, true),
+        '\\' => (0x2A, false),
+        '|' => (0x2A, true),
+        ';' => (0x29, false),
+        ':' => (0x29, true),
+        '\'' => (0x27, false),
+        '"' => (0x27, true),
+        ',' => (0x2B, false),
+        '<' => (0x2B, true),
+        '.' => (0x2F, false),
+        '>' => (0x2F, true),
+        '/' => (0x2C, false),
+        '?' => (0x2C, true),
+        '`' => (0x32, false),
+        '~' => (0x32, true),
+        _ => return None,
+    };
+    Some(pair)
+}
+
+/// 模拟单个字符：可打印 ASCII 走真实物理键位（兼容 ESXi / VNC / 虚拟机控制台），其余字符回退到 Unicode 注入
 pub fn send_char(ch: char) {
+    if let Some((key_code, needs_shift)) = ascii_to_cg_keycode(ch) {
+        send_cg_key_with_shift(key_code, needs_shift);
+        return;
+    }
+    send_unicode_char(ch);
+}
+
+fn send_unicode_char(ch: char) {
     let mut buf = [0u16; 2];
     let encoded = ch.encode_utf16(&mut buf);
     unsafe {
-        let down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), 0, true);
+        let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        let down = CGEventCreateKeyboardEvent(source, 0, true);
         if !down.is_null() {
+            CGEventSetFlags(down, 0);
             CGEventKeyboardSetUnicodeString(down, encoded.len(), encoded.as_ptr());
             CGEventPost(K_CG_HID_EVENT_TAP, down);
             CFRelease(down);
         }
         thread::sleep(Duration::from_millis(2));
-        let up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), 0, false);
+        let up = CGEventCreateKeyboardEvent(source, 0, false);
         if !up.is_null() {
+            CGEventSetFlags(up, 0);
             CGEventKeyboardSetUnicodeString(up, encoded.len(), encoded.as_ptr());
             CGEventPost(K_CG_HID_EVENT_TAP, up);
             CFRelease(up);
+        }
+        if !source.is_null() {
+            CFRelease(source as *const c_void);
+        }
+    }
+}
+
+unsafe fn send_modifier_flags_changed(
+    source: CGEventSourceRef,
+    key_code: CGKeyCode,
+    key_down: bool,
+    flags: CGEventFlags,
+) {
+    let ev = CGEventCreateKeyboardEvent(source, key_code, key_down);
+    if !ev.is_null() {
+        CGEventSetType(ev, K_CG_EVENT_FLAGS_CHANGED);
+        CGEventSetFlags(ev, flags);
+        CGEventPost(K_CG_HID_EVENT_TAP, ev);
+        CFRelease(ev);
+    }
+}
+
+fn send_cg_key_with_shift(key_code: CGKeyCode, needs_shift: bool) {
+    unsafe {
+        let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        let shift_flags = K_CG_EVENT_FLAG_MASK_SHIFT | K_NX_DEVICE_LSHIFT_KEY_MASK;
+        let key_flags = if needs_shift { shift_flags } else { 0 };
+
+        if needs_shift {
+            send_modifier_flags_changed(source, KEY_SHIFT, true, shift_flags);
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        let down = CGEventCreateKeyboardEvent(source, key_code, true);
+        if !down.is_null() {
+            CGEventSetFlags(down, key_flags);
+            CGEventPost(K_CG_HID_EVENT_TAP, down);
+            CFRelease(down);
+        }
+        thread::sleep(Duration::from_millis(2));
+        let up = CGEventCreateKeyboardEvent(source, key_code, false);
+        if !up.is_null() {
+            CGEventSetFlags(up, key_flags);
+            CGEventPost(K_CG_HID_EVENT_TAP, up);
+            CFRelease(up);
+        }
+
+        if needs_shift {
+            thread::sleep(Duration::from_millis(2));
+            send_modifier_flags_changed(source, KEY_SHIFT, false, 0);
+        }
+
+        if !source.is_null() {
+            CFRelease(source as *const c_void);
         }
     }
 }
 
 fn send_cg_key(key_code: CGKeyCode) {
-    unsafe {
-        let down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), key_code, true);
-        if !down.is_null() {
-            CGEventPost(K_CG_HID_EVENT_TAP, down);
-            CFRelease(down);
-        }
-        thread::sleep(Duration::from_millis(2));
-        let up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), key_code, false);
-        if !up.is_null() {
-            CGEventPost(K_CG_HID_EVENT_TAP, up);
-            CFRelease(up);
-        }
-    }
+    send_cg_key_with_shift(key_code, false);
 }
 
 /// 激活目标应用（Windows 侧参数为 HWND，macOS 侧为进程 PID）
@@ -996,6 +1160,57 @@ mod tests {
             let options = accessibility_prompt_options();
             assert!(!options.is_null());
             CFRelease(options);
+        }
+    }
+
+    #[test]
+    fn ascii_to_cg_keycode_covers_all_printable_ascii_uniquely() {
+        let mut seen = std::collections::HashSet::new();
+        for b in 0x20u8..=0x7Eu8 {
+            let ch = b as char;
+            let mapped = ascii_to_cg_keycode(ch);
+            assert!(mapped.is_some(), "missing mapping for {:?}", ch);
+            assert!(
+                seen.insert(mapped.unwrap()),
+                "duplicate mapping {:?} for {:?}",
+                mapped,
+                ch
+            );
+        }
+        assert_eq!(seen.len(), 95);
+
+        assert_eq!(ascii_to_cg_keycode('a'), Some((0x00, false)));
+        assert_eq!(ascii_to_cg_keycode('A'), Some((0x00, true)));
+        assert_eq!(ascii_to_cg_keycode('0'), Some((0x1D, false)));
+        assert_eq!(ascii_to_cg_keycode(')'), Some((0x1D, true)));
+        assert_eq!(ascii_to_cg_keycode('1'), Some((0x12, false)));
+        assert_eq!(ascii_to_cg_keycode('!'), Some((0x12, true)));
+        assert_eq!(ascii_to_cg_keycode(' '), Some((0x31, false)));
+        assert_eq!(ascii_to_cg_keycode('-'), Some((0x1B, false)));
+        assert_eq!(ascii_to_cg_keycode('_'), Some((0x1B, true)));
+        assert_eq!(ascii_to_cg_keycode('/'), Some((0x2C, false)));
+        assert_eq!(ascii_to_cg_keycode('?'), Some((0x2C, true)));
+        assert_eq!(ascii_to_cg_keycode('`'), Some((0x32, false)));
+        assert_eq!(ascii_to_cg_keycode('~'), Some((0x32, true)));
+        assert_eq!(ascii_to_cg_keycode('\\'), Some((0x2A, false)));
+        assert_eq!(ascii_to_cg_keycode('|'), Some((0x2A, true)));
+        assert_eq!(ascii_to_cg_keycode('\''), Some((0x27, false)));
+        assert_eq!(ascii_to_cg_keycode('"'), Some((0x27, true)));
+    }
+
+    #[test]
+    fn ascii_to_cg_keycode_rejects_control_and_non_ascii() {
+        for ch in ['\n', '\t', '\0', '\x7F', '中', 'é', '🚀'] {
+            assert_eq!(ascii_to_cg_keycode(ch), None, "unexpected mapping for {:?}", ch);
+        }
+    }
+
+    #[test]
+    fn private_event_source_creates_and_releases() {
+        unsafe {
+            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+            assert!(!source.is_null());
+            CFRelease(source as *const c_void);
         }
     }
 

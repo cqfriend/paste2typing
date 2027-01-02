@@ -218,9 +218,6 @@ impl Paste2TypingApp {
                         if self.settings.play_notification_sound {
                             platform::play_notification_sound();
                         }
-                        // 输入结束后恢复窗口显示（仅当用户触发了隐藏时）
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     }
                 }
             }
